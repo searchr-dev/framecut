@@ -3994,52 +3994,91 @@
   function generateBatScript() {
     const clips = getSelectedClips();
     const url = state.youtubeUrl || 'PASTE_YOUTUBE_URL_HERE';
+    const total = clips.length;
     const lines = [
       '@echo off',
-      'setlocal enabledelayedexpansion',
-      'echo === FrameCut Batch Clip Exporter ===',
+      'setlocal',
+      'echo === FrameCut Direct Clip Exporter (With Format + Audio) ===',
       'if not exist "exports" mkdir "exports"',
       `set "URL=${url}"`,
-      'set "SRC=source_video.mp4"',
+      'set "FAILED=0"',
+      'set "DONE=0"',
       '',
-      'echo [1/2] Downloading YouTube video once...',
-      'yt-dlp -f "bv*+ba/b" --merge-output-format mp4 -o "%SRC%" "%URL%"',
-      'if errorlevel 1 (',
-      '  echo Retrying with automatic format selection...',
-      '  yt-dlp --merge-output-format mp4 -o "%SRC%" "%URL%"',
+      'echo Getting stream URLs...',
+      'set "VURL="',
+      'set "AURL="',
+      'for /f "usebackq delims=" %%u in (`yt-dlp --force-ipv4 --extractor-args "youtube:player_client=android,web_safari" -f "bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/b[ext=mp4]/b" -g "%URL%"`) do (',
+      '  if not defined VURL (set "VURL=%%u") else (set "AURL=%%u")',
       ')',
-      'if errorlevel 1 (',
-      '  echo Download failed. Try updating yt-dlp first: yt-dlp -U',
-      '  echo Make sure yt-dlp and ffmpeg are installed: winget install yt-dlp ffmpeg',
+      'if not defined VURL (',
+      '  echo Retrying stream lookup via HLS/m3u8...',
+      '  for /f "usebackq delims=" %%u in (`yt-dlp --force-ipv4 -f "bv*[protocol^=m3u8][height<=1080]+ba[protocol^=m3u8]/bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/b" -g "%URL%"`) do (',
+      '    if not defined VURL (set "VURL=%%u") else (set "AURL=%%u")',
+      '  )',
+      ')',
+      'if not defined VURL (',
+      '  echo Retrying stream lookup with automatic format...',
+      '  for /f "usebackq delims=" %%u in (`yt-dlp --force-ipv4 -f "bv*+ba/b" -g "%URL%"`) do (',
+      '    if not defined VURL (set "VURL=%%u") else (set "AURL=%%u")',
+      '  )',
+      ')',
+      'if not defined VURL (',
+      '  echo [FAILED] Could not get stream URL. Run "yt-dlp -U" and try again.',
       '  pause',
       '  exit /b 1',
-      ')',
-      '',
-      `echo [2/2] Exporting ${clips.length} clip(s)...`
+      ')'
     ];
 
     clips.forEach((c, idx) => {
       const L = getClipLayout(c);
       const num = String(idx + 1).padStart(2, '0');
       const fname = `${num}_${sanitizeFilename(c.title)}.mp4`;
-      const dur = Math.max(0.5, c.end - c.start).toFixed(2);
-      const args = buildFFmpegFilterArgs(L, c.title, 'bat');
+      const tStart = fmtFFmpegTime(c.start);
+      const tEnd = fmtFFmpegTime(c.end);
+      const argsDual = buildFFmpegFilterArgs(L, c.title, 'bat', true);
+      const argsSingle = buildFFmpegFilterArgs(L, c.title, 'bat', false);
+      const rc = '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5';
+      const enc = '-c:v libx264 -preset veryfast -crf 20 -threads 0 -c:a aac -b:a 192k';
+
       lines.push('');
-      lines.push(`echo Exporting ${fname} (${fmtTime(c.start)} -^> ${fmtTime(c.end)})...`);
-      lines.push(`ffmpeg -y -ss ${fmtFFmpegTime(c.start)} -i "%SRC%" -t ${dur} ${args} -c:v libx264 -preset fast -crf 20 -c:a aac -b:a 192k "exports\\${fname}"`);
+      lines.push('echo ----------------------------------------');
+      lines.push(`echo [${idx + 1}/${total}] Exporting ${fname} (${fmtTime(c.start)} to ${fmtTime(c.end)})`);
+      lines.push('echo ----------------------------------------');
+      lines.push(`title FrameCut [${idx + 1}/${total}] Exporting ${fname}...`);
+      lines.push(`if exist "exports\\${fname}" del "exports\\${fname}"`);
+      lines.push('if defined AURL (');
+      lines.push(`  ffmpeg -y -hide_banner -loglevel warning -stats ${rc} -ss ${tStart} -to ${tEnd} -i "%VURL%" ${rc} -ss ${tStart} -to ${tEnd} -i "%AURL%" ${argsDual} ${enc} -shortest "exports\\${fname}"`);
+      lines.push(') else (');
+      lines.push(`  ffmpeg -y -hide_banner -loglevel warning -stats ${rc} -ss ${tStart} -to ${tEnd} -i "%VURL%" ${argsSingle} ${enc} "exports\\${fname}"`);
+      lines.push(')');
+      lines.push('if errorlevel 1 (');
+      lines.push(`  echo [FAILED] Export failed for ${fname}`);
+      lines.push('  set /a FAILED+=1');
+      lines.push(') else (');
+      lines.push('  set /a DONE+=1');
+      lines.push(`  echo [OK] Saved exports\\${fname}`);
+      lines.push(')');
     });
 
     lines.push('');
+    lines.push(`title FrameCut - Done (%DONE%/${total})`);
     lines.push('echo.');
-    lines.push('echo Done! All clips saved inside the "exports" folder.');
+    lines.push(`echo === SUMMARY: %DONE%/${total} clips saved in .\\exports\\ ===`);
+    lines.push('if not "%FAILED%"=="0" (');
+    lines.push('  echo %FAILED% clip(s) failed. Run "yt-dlp -U" and try again.');
+    lines.push(')');
     lines.push('pause');
+    lines.push('exit /b %FAILED%');
     return lines.join('\r\n');
   }
 
-  function buildFFmpegFilterArgs(L, clipTitle, target) {
+  function buildFFmpegFilterArgs(L, clipTitle, target, hasSeparateAudio = false) {
     const st = ensureStreamDefaults(L.stream);
     if (st.mode === 'single') {
-      return `-vf "${buildFFmpegFilter(L, clipTitle, target)}"`;
+      const vf = buildFFmpegFilter(L, clipTitle, target);
+      return hasSeparateAudio
+        ? `-map 0:v:0 -map 1:a:0 -vf "${vf}"`
+        : `-vf "${vf}"`;
     }
     const W = L.width, H = L.height;
     const rects = getSplitLayoutRects(L, W, H);
@@ -4080,38 +4119,74 @@
       `[bg][main]overlay=${rects.main.x}:${rects.main.y}:shortest=1[tmp]`,
       `[tmp][cam]overlay=${rects.cam.x}:${rects.cam.y}:shortest=1${tail}[outv]`
     ].join(';');
-    return `-filter_complex "${fc}" -map "[outv]" -map "0:a?"`;
+    const audioMap = hasSeparateAudio ? '1:a:0' : '0:a?';
+    return `-filter_complex "${fc}" -map "[outv]" -map "${audioMap}"`;
   }
 
   function generateShScript() {
     const clips = getSelectedClips();
     const url = state.youtubeUrl || 'PASTE_YOUTUBE_URL_HERE';
+    const total = clips.length;
     const lines = [
       '#!/usr/bin/env bash',
-      'set -euo pipefail',
+      'set -u',
       'mkdir -p exports',
       `URL="${url}"`,
-      'SRC="source_video.mp4"',
+      'DONE=0',
+      'FAILED=0',
       '',
-      'echo "[1/2] Downloading YouTube video once..."',
-      'yt-dlp -f "bv*+ba/b" --merge-output-format mp4 -o "$SRC" "$URL" || yt-dlp --merge-output-format mp4 -o "$SRC" "$URL"',
-      '',
-      `echo "[2/2] Exporting ${clips.length} clip(s)..."`
+      'echo "=== FrameCut Direct Clip Exporter (With Format + Audio) ==="',
+      'echo "Getting stream URLs..."',
+      'URLS=$(yt-dlp --force-ipv4 --extractor-args "youtube:player_client=android,web_safari" -f "bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/b[ext=mp4]/b" -g "$URL" 2>/dev/null || true)',
+      'if [ -z "$URLS" ]; then',
+      '  echo "Retrying stream lookup via HLS/m3u8..."',
+      '  URLS=$(yt-dlp --force-ipv4 -f "bv*[protocol^=m3u8][height<=1080]+ba[protocol^=m3u8]/bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/b" -g "$URL" 2>/dev/null || true)',
+      'fi',
+      'if [ -z "$URLS" ]; then',
+      '  echo "Retrying stream lookup with automatic format..."',
+      '  URLS=$(yt-dlp --force-ipv4 -f "bv*+ba/b" -g "$URL" 2>/dev/null || true)',
+      'fi',
+      'if [ -z "$URLS" ]; then',
+      '  echo "[FAILED] Could not get stream URL. Run \\"yt-dlp -U\\" and try again."',
+      '  exit 1',
+      'fi',
+      'VURL=$(printf "%s\\n" "$URLS" | sed -n "1p")',
+      'AURL=$(printf "%s\\n" "$URLS" | sed -n "2p")'
     ];
 
     clips.forEach((c, idx) => {
       const L = getClipLayout(c);
       const num = String(idx + 1).padStart(2, '0');
       const fname = `${num}_${sanitizeFilename(c.title)}.mp4`;
-      const dur = Math.max(0.5, c.end - c.start).toFixed(2);
-      const args = buildFFmpegFilterArgs(L, c.title, 'sh');
+      const tStart = fmtFFmpegTime(c.start);
+      const tEnd = fmtFFmpegTime(c.end);
+      const argsDual = buildFFmpegFilterArgs(L, c.title, 'sh', true);
+      const argsSingle = buildFFmpegFilterArgs(L, c.title, 'sh', false);
+      const rc = '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5';
+      const enc = '-c:v libx264 -preset veryfast -crf 20 -threads 0 -c:a aac -b:a 192k';
+
       lines.push('');
-      lines.push(`echo "Exporting ${fname} (${fmtTime(c.start)} -> ${fmtTime(c.end)})..."`);
-      lines.push(`ffmpeg -y -ss ${fmtFFmpegTime(c.start)} -i "$SRC" -t ${dur} ${args} -c:v libx264 -preset fast -crf 20 -c:a aac -b:a 192k "exports/${fname}"`);
+      lines.push('echo "----------------------------------------"');
+      lines.push(`echo "[${idx + 1}/${total}] Exporting ${fname} (${fmtTime(c.start)} -> ${fmtTime(c.end)})"`);
+      lines.push('echo "----------------------------------------"');
+      lines.push('if [ -n "$AURL" ]; then');
+      lines.push(`  if ffmpeg -y -hide_banner -loglevel warning -stats ${rc} -ss ${tStart} -to ${tEnd} -i "$VURL" ${rc} -ss ${tStart} -to ${tEnd} -i "$AURL" ${argsDual} ${enc} -shortest "exports/${fname}"; then`);
+      lines.push(`    DONE=$((DONE + 1)); echo "[OK] Saved exports/${fname}"`);
+      lines.push('  else');
+      lines.push(`    FAILED=$((FAILED + 1)); echo "[FAILED] Export failed for ${fname}"`);
+      lines.push('  fi');
+      lines.push('else');
+      lines.push(`  if ffmpeg -y -hide_banner -loglevel warning -stats ${rc} -ss ${tStart} -to ${tEnd} -i "$VURL" ${argsSingle} ${enc} "exports/${fname}"; then`);
+      lines.push(`    DONE=$((DONE + 1)); echo "[OK] Saved exports/${fname}"`);
+      lines.push('  else');
+      lines.push(`    FAILED=$((FAILED + 1)); echo "[FAILED] Export failed for ${fname}"`);
+      lines.push('  fi');
+      lines.push('fi');
     });
 
     lines.push('');
-    lines.push('echo "Done! All clips saved inside ./exports/"');
+    lines.push(`echo "=== SUMMARY: $DONE/${total} clips saved in ./exports/ ==="`);
+    lines.push('exit $FAILED');
     return lines.join('\n');
   }
 
