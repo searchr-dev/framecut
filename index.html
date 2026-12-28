@@ -2550,11 +2550,42 @@
       <button class="modal-tab" data-exp-tab="data">JSON / CSV / Chapters</button>
     </div>
     <div class="modal-body">
+      <!-- Export Quality & Audio Settings (applies to .bat / .sh scripts) -->
+      <div class="field-row-3" id="exportQualityBar" style="background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--radius-md);padding:10px 12px;">
+        <div class="field">
+          <label class="lbl">Source Quality</label>
+          <select id="exportMaxHeight">
+            <option value="720">720p HD</option>
+            <option value="1080" selected>1080p Full HD</option>
+            <option value="1440">1440p 2K</option>
+            <option value="2160">2160p 4K</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="lbl">Video Quality</label>
+          <select id="exportCrf">
+            <option value="26">Draft (CRF 26 · Fast)</option>
+            <option value="22">Balanced (CRF 22)</option>
+            <option value="20" selected>High (CRF 20 · Best)</option>
+            <option value="17">Ultra (CRF 17 · Large)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="lbl">Audio Quality</label>
+          <select id="exportAudioBitrate">
+            <option value="128k">128k AAC (Standard)</option>
+            <option value="192k">192k AAC (Balanced)</option>
+            <option value="256k" selected>256k AAC (High)</option>
+            <option value="320k">320k AAC (Max)</option>
+          </select>
+        </div>
+      </div>
+
       <!-- Windows .bat -->
       <div id="expTab-bat" style="display:flex;flex-direction:column;gap:10px;">
         <div class="info-banner warn">
           <div>
-            <strong>Why a script for YouTube links?</strong> Browsers block direct pixel capture from YouTube iframes. Download &amp; double-click this <code class="inline">.bat</code> file on Windows PC — it downloads the video <strong>once</strong> via <code class="inline">yt-dlp</code> and cuts/renders <strong>every selected clip</strong> with your exact layout via <code class="inline">ffmpeg</code> into <code class="inline">.\exports\</code>.<br>
+            <strong>Direct Clip Export (With Format + Audio):</strong> Download &amp; double-click this <code class="inline">.bat</code> file on Windows PC — it grabs the stream URL via <code class="inline">yt-dlp</code> and exports <strong>only your selected clips</strong> with your exact layout, watermark &amp; audio directly into <code class="inline">.\exports\</code> (no full video download, no raw temp files).<br>
             One-time PC setup in Terminal: <code class="inline">winget install yt-dlp ffmpeg</code>
           </div>
         </div>
@@ -2569,7 +2600,7 @@
       <div id="expTab-sh" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
         <div class="info-banner">
           <div>
-            Run <code class="inline">chmod +x export_clips.sh &amp;&amp; ./export_clips.sh</code> to download once and batch export all clips into <code class="inline">./exports/</code>.<br>
+            Run <code class="inline">chmod +x export_clips.sh &amp;&amp; ./export_clips.sh</code> to export only your selected clips with format &amp; audio directly into <code class="inline">./exports/</code>.<br>
             Setup: <code class="inline">brew install yt-dlp ffmpeg</code> (Mac) or <code class="inline">pip install yt-dlp &amp;&amp; sudo apt install ffmpeg</code> (Linux).
           </div>
         </div>
@@ -3991,14 +4022,23 @@
     return filters.join(',');
   }
 
+  function getExportQuality() {
+    return {
+      maxHeight: ($('exportMaxHeight') && $('exportMaxHeight').value) || '1080',
+      crf: ($('exportCrf') && $('exportCrf').value) || '20',
+      audioBitrate: ($('exportAudioBitrate') && $('exportAudioBitrate').value) || '192k'
+    };
+  }
+
   function generateBatScript() {
     const clips = getSelectedClips();
     const url = state.youtubeUrl || 'PASTE_YOUTUBE_URL_HERE';
     const total = clips.length;
+    const q = getExportQuality();
     const lines = [
       '@echo off',
       'setlocal',
-      'echo === FrameCut Direct Clip Exporter (With Format + Audio) ===',
+      `echo === FrameCut Direct Clip Exporter (${q.maxHeight}p, CRF ${q.crf}, ${q.audioBitrate} AAC) ===`,
       'if not exist "exports" mkdir "exports"',
       `set "URL=${url}"`,
       'set "FAILED=0"',
@@ -4007,12 +4047,12 @@
       'echo Getting stream URLs...',
       'set "VURL="',
       'set "AURL="',
-      'for /f "usebackq delims=" %%u in (`yt-dlp --force-ipv4 --extractor-args "youtube:player_client=android,web_safari" -f "bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/b[ext=mp4]/b" -g "%URL%"`) do (',
+      `for /f "usebackq delims=" %%u in (\`yt-dlp --force-ipv4 --extractor-args "youtube:player_client=android,web_safari" -f "bv*[vcodec^=avc1][height<=${q.maxHeight}]+ba[ext=m4a]/b[ext=mp4]/b" -g "%URL%"\`) do (`,
       '  if not defined VURL (set "VURL=%%u") else (set "AURL=%%u")',
       ')',
       'if not defined VURL (',
       '  echo Retrying stream lookup via HLS/m3u8...',
-      '  for /f "usebackq delims=" %%u in (`yt-dlp --force-ipv4 -f "bv*[protocol^=m3u8][height<=1080]+ba[protocol^=m3u8]/bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/b" -g "%URL%"`) do (',
+      `  for /f "usebackq delims=" %%u in (\`yt-dlp --force-ipv4 -f "bv*[protocol^=m3u8][height<=${q.maxHeight}]+ba[protocol^=m3u8]/bv*[vcodec^=avc1][height<=${q.maxHeight}]+ba[ext=m4a]/b" -g "%URL%"\`) do (`,
       '    if not defined VURL (set "VURL=%%u") else (set "AURL=%%u")',
       '  )',
       ')',
@@ -4038,7 +4078,7 @@
       const argsDual = buildFFmpegFilterArgs(L, c.title, 'bat', true);
       const argsSingle = buildFFmpegFilterArgs(L, c.title, 'bat', false);
       const rc = '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5';
-      const enc = '-c:v libx264 -preset veryfast -crf 20 -threads 0 -c:a aac -b:a 192k';
+      const enc = `-c:v libx264 -preset veryfast -crf ${q.crf} -threads 0 -c:a aac -b:a ${q.audioBitrate}`;
 
       lines.push('');
       lines.push('echo ----------------------------------------');
@@ -4127,6 +4167,7 @@
     const clips = getSelectedClips();
     const url = state.youtubeUrl || 'PASTE_YOUTUBE_URL_HERE';
     const total = clips.length;
+    const q = getExportQuality();
     const lines = [
       '#!/usr/bin/env bash',
       'set -u',
@@ -4135,12 +4176,12 @@
       'DONE=0',
       'FAILED=0',
       '',
-      'echo "=== FrameCut Direct Clip Exporter (With Format + Audio) ==="',
+      `echo "=== FrameCut Direct Clip Exporter (${q.maxHeight}p, CRF ${q.crf}, ${q.audioBitrate} AAC) ==="`,
       'echo "Getting stream URLs..."',
-      'URLS=$(yt-dlp --force-ipv4 --extractor-args "youtube:player_client=android,web_safari" -f "bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/b[ext=mp4]/b" -g "$URL" 2>/dev/null || true)',
+      `URLS=$(yt-dlp --force-ipv4 --extractor-args "youtube:player_client=android,web_safari" -f "bv*[vcodec^=avc1][height<=${q.maxHeight}]+ba[ext=m4a]/b[ext=mp4]/b" -g "$URL" 2>/dev/null || true)`,
       'if [ -z "$URLS" ]; then',
       '  echo "Retrying stream lookup via HLS/m3u8..."',
-      '  URLS=$(yt-dlp --force-ipv4 -f "bv*[protocol^=m3u8][height<=1080]+ba[protocol^=m3u8]/bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/b" -g "$URL" 2>/dev/null || true)',
+      `  URLS=$(yt-dlp --force-ipv4 -f "bv*[protocol^=m3u8][height<=${q.maxHeight}]+ba[protocol^=m3u8]/bv*[vcodec^=avc1][height<=${q.maxHeight}]+ba[ext=m4a]/b" -g "$URL" 2>/dev/null || true)`,
       'fi',
       'if [ -z "$URLS" ]; then',
       '  echo "Retrying stream lookup with automatic format..."',
@@ -4163,7 +4204,7 @@
       const argsDual = buildFFmpegFilterArgs(L, c.title, 'sh', true);
       const argsSingle = buildFFmpegFilterArgs(L, c.title, 'sh', false);
       const rc = '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5';
-      const enc = '-c:v libx264 -preset veryfast -crf 20 -threads 0 -c:a aac -b:a 192k';
+      const enc = `-c:v libx264 -preset veryfast -crf ${q.crf} -threads 0 -c:a aac -b:a ${q.audioBitrate}`;
 
       lines.push('');
       lines.push('echo "----------------------------------------"');
@@ -5016,6 +5057,28 @@
         ['bat','sh','browser','data'].forEach(k => {
           $(`expTab-${k}`).classList.toggle('hidden', k !== t.dataset.expTab);
         });
+        $('exportQualityBar').classList.toggle('hidden', t.dataset.expTab !== 'bat' && t.dataset.expTab !== 'sh');
+      });
+    });
+
+    const VIDEO_TO_AUDIO_BITRATE = {
+      '26': '128k', // Draft
+      '22': '192k', // Balanced
+      '20': '256k', // High
+      '17': '320k'  // Ultra
+    };
+
+    $('exportCrf').addEventListener('change', () => {
+      const matched = VIDEO_TO_AUDIO_BITRATE[$('exportCrf').value];
+      if (matched) $('exportAudioBitrate').value = matched;
+      $('batPreview').textContent = generateBatScript();
+      $('shPreview').textContent = generateShScript();
+    });
+
+    ['exportMaxHeight', 'exportAudioBitrate'].forEach(id => {
+      $(id).addEventListener('change', () => {
+        $('batPreview').textContent = generateBatScript();
+        $('shPreview').textContent = generateShScript();
       });
     });
 
